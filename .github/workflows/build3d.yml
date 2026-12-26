@@ -4,6 +4,9 @@ on:
     paths: ['captures/*.zip']
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,7 +35,9 @@ jobs:
           OBJ=$(ls work/project/odm_texturing/*.obj | head -1)
           npx --yes obj2gltf@3.1.6 -i "$OBJ" -o "out/$NAME.glb"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.NAME }}-3d
-          path: out/*.glb
+      - name: Publish the model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$NAME" "out/$NAME.glb" --title "$NAME" --notes "3D model" \
+            || gh release upload "$NAME" "out/$NAME.glb" --clobber
