@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>EazyLife 3D Capture</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#061a1f;color:#eefaf7;font:16px system-ui,sans-serif;overflow:hidden}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+.bar{position:fixed;left:0;right:0;padding:14px;text-align:center;background:#061a1fcc}
+#top{top:0;padding-top:calc(14px + env(safe-area-inset-top))}
+#bot{bottom:0;padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+button{border:0;border-radius:10px;padding:13px 18px;font:600 16px system-ui;background:#eefaf7;color:#061a1f;margin:4px}
+button.go{background:#ffb627}
+button:disabled{opacity:.4}
+.panel{position:fixed;inset:0;overflow:auto;background:#061a1f;padding:calc(28px + env(safe-area-inset-top)) 20px 30px}
+input{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #4b7a78;background:#0d2b31;color:inherit;font-size:16px}
+p{margin:10px 0;line-height:1.45}
+[hidden]{display:none!important}
+</style></head><body>
+<video id="v" playsinline muted></video>
+<canvas id="c"></canvas>
+<div class="bar" id="top"><b id="count">0 / 0</b><div id="hint"></div></div>
+<div class="bar" id="bot">
+  <button id="snap">Take photo</button><button id="undo">Undo</button><button class="go" id="done">Finish</button>
+</div>
+
+<section class="panel" id="intro">
+  <h1>Scan a product</h1>
+  <p>Put the product on a patterned surface (newspaper works well) in soft, even light. Keep the product still and walk around it.</p>
+  <p>Stand about an arm’s length away, centre it in the crosshair, then tap Start. Move until the amber dot sits in the ring and hold still. The photo takes itself.</p>
+  <button class="go" id="start">Start camera</button>
+  <p id="err"></p>
+</section>
+
+<section class="panel" id="out" hidden>
+  <h2 id="sum"></h2>
+  <input id="name" placeholder="Product name">
+  <button id="save">Save photos (.zip)</button>
+  <h3 style="margin-top:20px">Build the 3D model on GitHub</h3>
+  <input id="repo" placeholder="owner/repository" autocapitalize="off">
+  <input id="token" type="password" placeholder="Fine-grained token (Contents: read and write)">
+  <button class="go" id="send">Upload and build</button>
+  <button id="back">Back to camera</button>
+  <p id="status"></p>
+</section>
+
+<script>
+const $=id=>document.getElementById(id), v=$('v'), c=$('c'), x=c.getContext('2d');
+const rad=Math.PI/180;
+const RINGS=[[10,16],[35,14],[60,10]];   // [elevation in degrees, photos in ring]
+let targets=[], shots=[], pose=null, az0=0, holdFrom=0, last=null, busy=false, wake=null;
+
+const dir=(az,el)=>[Math.sin(az)*Math.cos(el), Math.cos(az)*Math.cos(el), Math.sin(el)];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+
+function onTilt(e){
+  if(e.beta===null) return;
+  const a=(e.alpha||0)*rad, b=e.beta*rad, g=e.gamma*rad;
+  // forward direction of the rear camera in world space
+  const f=[-(Math.cos(a)*Math.sin(g)+Math.cos(g)*Math.sin(a)*Math.sin(b)),
+           -(Math.sin(a)*Math.sin(g)-Math.cos(a)*Math.cos(g)*Math.sin(b)),
+           -(Math.cos(b)*Math.cos(g))];
+  const eye=f.map(n=>-n);               // where the phone sits, seen from the product
+  let r=[f[1],-f[0],0]; const l=Math.hypot(r[0],r[1])||1; r=r.map(n=>n/l);
+  const u=[r[1]*f[2]-r[2]*f[1], r[2]*f[0]-r[0]*f[2], r[0]*f[1]-r[1]*f[0]];
+  pose={eye,r,u,az:Math.atan2(eye[0],eye[1])};
+}
+
+function build(){
+  targets=[];
+  RINGS.forEach(([el,n],ring)=>{
+    for(let i=0;i<n;i++){
+      const k=ring%2? n-1-i : i;        // snake between rings
+      targets.push({p:dir(az0+k*2*Math.PI/n, el*rad), done:false});
+    }
+  });
+}
+
+$('start').onclick=async()=>{
+  try{
+    if(window.DeviceOrientationEvent?.requestPermission){
+      if(await DeviceOrientationEvent.requestPermission()!=='granted') throw Error('Motion access was refused.');
+    }
+    addEventListener('deviceorientation',onTilt);
+    if(!v.srcObject){
+      v.srcObject=await navigator.mediaDevices.getUserMedia({audio:false,
+        video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1440}}});
+      await v.play();
+    }
+    try{wake=await navigator.wakeLock.request('screen')}catch{}
+    $('err').textContent='Reading the motion sensor…';
+    setTimeout(()=>{
+      if(!pose){$('err').textContent='No motion data. Use a phone with a gyroscope, in Chrome or Safari.';return}
+      az0=pose.az; build(); shots=[]; $('intro').hidden=true; requestAnimationFrame(draw);
+    },800);
+  }catch(e){$('err').textContent='Could not start: '+e.message+' Open this page over https and allow camera and motion.'}
+};
+
+function nextTarget(){ return targets.find(t=>!t.done) }
+// any remaining dot you happen to be lined up with counts
+function alignedTarget(){ return targets.find(t=>!t.done && dot(t.p,pose.eye)>Math.cos(6*rad)) }
+
+function draw(now){
+  const W=c.width=innerWidth, H=c.height=innerHeight, cx=W/2, cy=H/2, R=W*.42;
+  x.clearRect(0,0,W,H);
+  const nxt=nextTarget();
+  targets.forEach(t=>{
+    const front=dot(t.p,pose.eye);
+    const px=cx+dot(t.p,pose.r)*R, py=cy-dot(t.p,pose.u)*R;
+    x.globalAlpha=front>0?.35+.65*front:.18;
+    x.fillStyle=t.done?'#35e0a1':t===nxt?'#ffb627':'#eefaf7';
+    x.beginPath(); x.arc(px,py,t===nxt?11:3+4*Math.max(front,0),0,7); x.fill();
+  });
+  x.globalAlpha=1;
+
+  const hit=alignedTarget();
+  const moving=last && Math.acos(Math.min(1,dot(last,pose.eye)))>.5*rad;
+  last=pose.eye;
+  if(!hit||moving||busy) holdFrom=now;
+  const held=Math.min(1,(now-holdFrom)/600);
+
+  x.lineWidth=3; x.strokeStyle='#eefaf7';
+  x.beginPath(); x.arc(cx,cy,24,0,7); x.moveTo(cx-38,cy); x.lineTo(cx-24,cy); x.moveTo(cx+24,cy); x.lineTo(cx+38,cy); x.stroke();
+  if(held>0){x.lineWidth=7;x.strokeStyle='#35e0a1';x.beginPath();x.arc(cx,cy,32,-Math.PI/2,-Math.PI/2+held*2*Math.PI);x.stroke()}
+  if(held>=1) capture(hit);
+
+  const n=targets.filter(t=>t.done).length;
+  $('count').textContent=n+' / '+targets.length+' angles';
+  $('hint').textContent=!nxt?'All angles captured. Tap Finish.':hit?'Hold still':'Move so the amber dot enters the ring';
+  requestAnimationFrame(draw);
+}
+
+async function capture(t){
+  if(busy||!$('out').hidden) return;
+  busy=true;
+  const s=Math.min(1,1600/Math.max(v.videoWidth,v.videoHeight));
+  const k=document.createElement('canvas'); k.width=v.videoWidth*s; k.height=v.videoHeight*s;
+  k.getContext('2d').drawImage(v,0,0,k.width,k.height);
+  const blob=await new Promise(ok=>k.toBlob(ok,'image/jpeg',.9));
+  shots.push({blob,t}); if(t) t.done=true;
+  navigator.vibrate?.(60);
+  setTimeout(()=>busy=false,500);
+}
+$('snap').onclick=()=>capture(alignedTarget());
+$('undo').onclick=()=>{const s=shots.pop(); if(s?.t) s.t.done=false};
+$('done').onclick=()=>{
+  $('out').hidden=false;
+  $('sum').textContent=shots.length+' photos'+(shots.length<30?' (aim for 30 or more)':'');
+  $('repo').value=localStorage.getItem('repo')||''; $('token').value=localStorage.getItem('token')||'';
+};
+$('back').onclick=()=>$('out').hidden=true;
+
+const fileName=()=>($('name').value.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-')||'product');
+function zip(){
+  const z=new JSZip();
+  shots.forEach((s,i)=>z.file('img_'+String(i+1).padStart(3,'0')+'.jpg',s.blob));
+  return z;
+}
+$('save').onclick=async()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(await zip().generateAsync({type:'blob'}));
+  a.download=fileName()+'.zip'; a.click();
+};
+$('send').onclick=async()=>{
+  const repo=$('repo').value.trim(), token=$('token').value.trim(), st=$('status');
+  if(shots.length<15) return st.textContent='Take at least 15 photos first.';
+  if(!repo||!token) return st.textContent='Enter the repository and token.';
+  $('send').disabled=true; st.textContent='Uploading. Keep this page open…';
+  try{
+    localStorage.setItem('repo',repo); localStorage.setItem('token',token);
+    const path='captures/'+Date.now()+'-'+fileName()+'.zip';
+    const res=await fetch(`https://api.github.com/repos/${repo}/contents/${path}`,{method:'PUT',
+      headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'},
+      body:JSON.stringify({message:'capture '+fileName(),content:await zip().generateAsync({type:'base64'})})});
+    if(!res.ok) throw Error(res.status+' '+(await res.json()).message);
+    st.innerHTML=`Uploaded. <a style="color:#ffb627" href="https://github.com/${encodeURI(repo)}/actions">Watch the build</a>`;
+  }catch(e){st.textContent='Upload failed: '+e.message}
+  $('send').disabled=false;
+};
+addEventListener('beforeunload',e=>{if(shots.length)e.preventDefault()});
+</script>
+</body></html>
