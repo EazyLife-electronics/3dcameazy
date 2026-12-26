@@ -18,7 +18,11 @@ button:disabled{opacity:.4}
 input{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #4b7a78;background:#0d2b31;color:inherit;font-size:16px}
 p{margin:10px 0;line-height:1.45}
 [hidden]{display:none!important}
-model-viewer{width:100%;height:55vh;background:#0d2b31;border-radius:10px}
+#viewer{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;background:#061a1f;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+model-viewer{width:100%;flex:1;min-height:0;background:#0d2b31}
+.row{display:flex;gap:6px;padding:4px 8px;align-items:center}
+.row span{width:44px;font-size:13px}
+.row button{flex:1;margin:0;padding:10px 0;font-size:14px}
 a{color:#ffb627}
 </style>
 <script type="module" src="https://cdn.jsdelivr.net/npm/@google/model-viewer@4.0.0/dist/model-viewer.min.js"></script></head><body>
@@ -48,8 +52,17 @@ a{color:#ffb627}
   <button class="go" id="send">Build 3D</button>
   <button id="back">Back to camera</button>
   <p id="status"></p>
-  <model-viewer id="mv" camera-controls auto-rotate hidden></model-viewer>
+  <button id="openv" hidden>Open 3D viewer</button>
   <p><a id="get" hidden>Download 3D model (.glb)</a></p>
+</section>
+
+<section id="viewer" hidden>
+  <model-viewer id="mv" camera-controls touch-action="none" interaction-prompt="none" min-camera-orbit="auto 0deg auto" max-camera-orbit="auto 180deg auto"></model-viewer>
+  <div class="row" id="views"><span>View</span><button data-v="0,75">Front</button><button data-v="180,75">Back</button><button data-v="-90,75">Left</button><button data-v="90,75">Right</button><button data-v="0,0">Top</button></div>
+  <div class="row" id="pan"><span>Move</span><button data-p="-1,0" aria-label="Move left">←</button><button data-p="1,0" aria-label="Move right">→</button><button data-p="0,1" aria-label="Move up">↑</button><button data-p="0,-1" aria-label="Move down">↓</button></div>
+  <div class="row"><span>Zoom</span><button id="zin">Zoom in</button><button id="zout">Zoom out</button><button id="spin" aria-pressed="false">Spin</button></div>
+  <div class="row" id="fix"><span>Level</span><button data-r="1,15">Tip</button><button data-r="0,15">Lean</button><button data-r="2,15">Turn</button><button id="level0">Undo all</button></div>
+  <div class="row"><button id="reset">Reset view</button><button class="go" id="close">Close</button></div>
 </section>
 
 <script>
@@ -221,7 +234,7 @@ async function watch(id){
       const m=await api('/model?id='+id);
       if(!m.ok) throw Error();
       const url=URL.createObjectURL(await m.blob());
-      $('mv').src=url; $('mv').hidden=false;
+      showModel(url,id);
       $('get').href=url; $('get').download=id+'.glb'; $('get').hidden=false;
       $('send').disabled=false;
       return say('Your model is ready. Drag to turn it.');
@@ -244,6 +257,55 @@ $('view').onclick=async()=>{
     say('Download the model below. To view it inside the app, open your setup link once.');
   }catch{say('No finished model found yet. Check your connection or try again later.')}
 };
+// ---------- 3D viewer ----------
+const mv=$('mv');
+let turn=[0,0,0];   // roll, pitch, yaw used to straighten the model
+const applyTurn=()=>{
+  mv.orientation=turn.map(n=>n+'deg').join(' ');
+  localStorage.setItem('turn:'+mv.dataset.id,JSON.stringify(turn));
+  mv.updateComplete.then(()=>mv.updateFraming());
+};
+function showModel(url,id){
+  mv.dataset.id=id; mv.src=url;
+  try{turn=JSON.parse(localStorage.getItem('turn:'+id))||[0,0,0]}catch{turn=[0,0,0]}
+  mv.orientation=turn.map(n=>n+'deg').join(' ');
+  $('viewer').hidden=false; $('openv').hidden=false;
+}
+async function preset(az,polar){
+  mv.autoRotate=false; $('spin').setAttribute('aria-pressed','false');
+  const o=mv.getCameraOrbit();   // set the current orbit first, so pressing a view twice still works
+  mv.cameraOrbit=`${o.theta}rad ${o.phi}rad ${o.radius}m`;
+  await mv.updateComplete;
+  mv.cameraOrbit=`${az}deg ${polar}deg 105%`;
+}
+$('views').onclick=e=>{const v=e.target.dataset.v; if(v) preset(...v.split(',').map(Number))};
+$('pan').onclick=e=>{
+  if(!e.target.dataset.p) return;
+  const [dx,dy]=e.target.dataset.p.split(',').map(Number);
+  const o=mv.getCameraOrbit(), t=mv.getCameraTarget(), d=o.radius*.05;
+  const right=[Math.cos(o.theta),0,-Math.sin(o.theta)];
+  const up=[-Math.cos(o.phi)*Math.sin(o.theta), Math.sin(o.phi), -Math.cos(o.phi)*Math.cos(o.theta)];
+  // the camera target moves opposite to the direction the model should appear to move
+  const p=[t.x,t.y,t.z].map((n,i)=>n-(dx*right[i]+dy*up[i])*d);
+  mv.cameraTarget=p.map(n=>n+'m').join(' ');
+};
+$('zin').onclick=()=>mv.zoom(2);
+$('zout').onclick=()=>mv.zoom(-2);
+$('spin').onclick=()=>{mv.autoRotate=!mv.autoRotate; $('spin').setAttribute('aria-pressed',mv.autoRotate)};
+$('fix').onclick=e=>{
+  if(!e.target.dataset.r) return;
+  const [axis,step]=e.target.dataset.r.split(',').map(Number);
+  turn[axis]=(turn[axis]+step)%360; applyTurn();
+};
+$('level0').onclick=()=>{turn=[0,0,0]; applyTurn()};
+$('reset').onclick=async()=>{
+  mv.cameraTarget='0m 0m 0m'; await mv.updateComplete;
+  mv.cameraTarget='auto auto auto'; mv.fieldOfView='10deg'; await mv.updateComplete;
+  mv.fieldOfView='auto'; preset(0,75);
+};
+$('close').onclick=()=>$('viewer').hidden=true;
+$('openv').onclick=()=>$('viewer').hidden=false;
+
 addEventListener('beforeunload',e=>{if(shots.length)e.preventDefault()});
 </script>
 </body></html>
