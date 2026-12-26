@@ -1,4 +1,4 @@
-name: Build 3D model
+name: Build 3D model (direct GLB)
 on:
   push:
     paths: ['captures/*.zip']
@@ -27,17 +27,22 @@ jobs:
             --project-path /datasets project \
             --use-3dmesh --feature-quality high --pc-quality medium \
             --mesh-size 300000 --mesh-octree-depth 11 \
-            --skip-orthophoto --skip-report
+            --gltf --skip-orthophoto --skip-report
 
-      - name: Convert to GLB for the web
-        run: |
-          mkdir -p out
-          OBJ=$(ls work/project/odm_texturing/*.obj | head -1)
-          npx --yes obj2gltf@3.1.6 -i "$OBJ" -o "out/$NAME.glb"
+      - name: Keep the raw model as a backup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-model
+          path: work/project/odm_texturing
+          if-no-files-found: warn
 
       - name: Publish the model
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p out
+          GLB=$(ls work/project/odm_texturing/*.glb | head -1)
+          cp "$GLB" "out/$NAME.glb"
           gh release create "$NAME" "out/$NAME.glb" --title "$NAME" --notes "3D model" \
             || gh release upload "$NAME" "out/$NAME.glb" --clobber
