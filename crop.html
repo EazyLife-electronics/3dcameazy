@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>EazyLife product cut-out</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#061a1f;color:#eefaf7;font:15px system-ui,sans-serif}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#view{flex:1;min-height:0;position:relative;touch-action:none}
+canvas{display:block}
+#msg{padding:8px 12px;font-weight:600}
+.row{display:flex;gap:6px;padding:3px 10px;align-items:center}
+.row span{width:52px}
+input[type=range]{flex:1}
+button{flex:1;border:0;border-radius:9px;padding:11px 4px;font:600 14px system-ui;background:#eefaf7;color:#061a1f}
+button.go{background:#ffb627}
+button:disabled{opacity:.4}
+[hidden]{display:none!important}
+</style>
+<script type="importmap">{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="msg">Open the .glb file you downloaded.</div>
+<div id="view"></div>
+<div id="adjust" hidden>
+  <div class="row"><span>Width</span><input type="range" id="w" min="0.05" max="3" step="0.01"></div>
+  <div class="row"><span>Depth</span><input type="range" id="d" min="0.05" max="3" step="0.01"></div>
+  <div class="row"><span>Height</span><input type="range" id="h" min="0.05" max="3" step="0.01"></div>
+  <div class="row"><span>Bottom</span><input type="range" id="b" min="-0.2" max="0.8" step="0.005"></div>
+  <div class="row" id="nudge"><span>Box</span><button data-n="-1,0">X −</button><button data-n="1,0">X +</button><button data-n="0,-1">Z −</button><button data-n="0,1">Z +</button></div>
+</div>
+<div class="row">
+  <button id="open">Open file</button>
+  <button id="restart" disabled>Start over</button>
+  <button id="cut" class="go" disabled>Cut out</button>
+  <button id="save" class="go" hidden>Save product</button>
+</div>
+<input type="file" id="file" hidden>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {DRACOLoader} from 'three/addons/loaders/DRACOLoader.js';
+import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
+
+const $=id=>document.getElementById(id), view=$('view'), say=t=>$('msg').textContent=t;
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2)); view.appendChild(renderer.domElement);
+const scene=new THREE.Scene(); scene.background=new THREE.Color('#0d2b31');
+scene.add(new THREE.AmbientLight(0xffffff,3));
+const camera=new THREE.PerspectiveCamera(45,1,.01,10000);
+const controls=new OrbitControls(camera,renderer.domElement);
+const marks=new THREE.Group(); scene.add(marks);
+const boxLines=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1,1,1)),
+  new THREE.LineBasicMaterial({color:'#ffb627',depthTest:false}));
+boxLines.visible=false; boxLines.renderOrder=2; scene.add(boxLines);
+
+let model=null, result=null, name='product', points=[], unit=1, floorY=0, centre=null, size=1;
+
+new ResizeObserver(()=>{
+  const w=view.clientWidth, h=view.clientHeight;
+  renderer.setSize(w,h); camera.aspect=w/h; camera.updateProjectionMatrix();
+}).observe(view);
+renderer.setAnimationLoop(()=>{controls.update(); renderer.render(scene,camera)});
+
+function frame(target,radius){
+  controls.target.copy(target);
+  camera.position.copy(target).add(new THREE.Vector3(1,.8,1).normalize().multiplyScalar(radius*2.5));
+  camera.near=radius/200; camera.far=radius*200; camera.updateProjectionMatrix();
+}
+
+const draco=new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
+const loader=new GLTFLoader().setDRACOLoader(draco);
+$('open').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; e.target.value='';
+  if(!f) return;
+  say('Loading…');
+  try{
+    const gltf=await loader.parseAsync(await f.arrayBuffer(),'');
+    if(model) scene.remove(model);
+    model=new THREE.Group(); model.add(gltf.scene); scene.add(model);
+    name=f.name.replace(/\.glb$/i,'');
+    reset();
+  }catch(err){say('Could not open that file: '+err.message)}
+};
+
+function reset(){
+  if(result){scene.remove(result); result=null}
+  points=[]; centre=null; marks.clear(); boxLines.visible=false;
+  model.visible=true; model.quaternion.identity(); model.updateMatrixWorld(true);
+  const s=new THREE.Box3().setFromObject(model).getBoundingSphere(new THREE.Sphere());
+  size=s.radius; frame(s.center,size*.6);
+  $('adjust').hidden=true; $('save').hidden=true; $('cut').hidden=false; $('cut').disabled=true; $('restart').disabled=false;
+  say('1. Pinch in close. Tap 3 spread-out spots on the surface under the product (1 of 3).');
+}
+$('restart').onclick=reset;
+
+// a tap is a press that hardly moves; drags still rotate the view
+let down=null;
+renderer.domElement.addEventListener('pointerdown',e=>down=e.isPrimary?[e.clientX,e.clientY]:null);
+renderer.domElement.addEventListener('pointerup',e=>{
+  if(!down||!model||result||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6) return;
+  const r=renderer.domElement.getBoundingClientRect(), ray=new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1),camera);
+  const hit=ray.intersectObject(model,true)[0];
+  if(hit) tap(hit.point);
+});
+
+function dot(p){
+  const m=new THREE.Mesh(new THREE.SphereGeometry(camera.position.distanceTo(p)*.008),
+    new THREE.MeshBasicMaterial({color:'#35e0a1',depthTest:false}));
+  m.position.copy(p); m.renderOrder=3; marks.add(m);
+}
+
+function tap(p){
+  if(points.length<3){
+    points.push(p.clone()); dot(p);
+    if(points.length<3) return say(`1. Tap the surface under the product (${points.length+1} of 3).`);
+    level();
+  }else{
+    centre=p.clone(); $('adjust').hidden=false; $('cut').disabled=false; updateBox();
+    say('3. Fit the orange box around the product, then Cut out. Raise Bottom to remove the surface.');
+  }
+}
+
+// turn the model so the tapped surface is flat, with the camera side facing up
+function level(){
+  const [a,b,c]=points;
+  const n=b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+  if(n.dot(camera.position.clone().sub(a))<0) n.negate();
+  unit=Math.max(a.distanceTo(b),b.distanceTo(c),c.distanceTo(a));
+  if(!(unit>0)||!(n.lengthSq()>0)){points=[];marks.clear();return say('Those spots are too close. Tap 3 spread-out spots.')}
+  const q=new THREE.Quaternion().setFromUnitVectors(n,new THREE.Vector3(0,1,0));
+  model.quaternion.copy(q); model.updateMatrixWorld(true);
+  const mid=a.clone().add(b).add(c).divideScalar(3).applyQuaternion(q);
+  floorY=mid.y; marks.clear(); frame(mid,unit);
+  $('w').value=$('d').value=.6; $('h').value=.6; $('b').value=.03;
+  say('2. The surface is now level. Tap the product.');
+}
+
+function limits(){
+  const w=$('w').value*unit, d=$('d').value*unit, h=$('h').value*unit, y=floorY+$('b').value*unit;
+  return new THREE.Box3(new THREE.Vector3(centre.x-w/2,y,centre.z-d/2),new THREE.Vector3(centre.x+w/2,y+h,centre.z+d/2));
+}
+function updateBox(){
+  const box=limits(); box.getSize(boxLines.scale); box.getCenter(boxLines.position); boxLines.visible=true;
+}
+['w','d','h','b'].forEach(id=>$(id).oninput=updateBox);
+$('nudge').onclick=e=>{
+  if(!e.target.dataset.n) return;
+  const [x,z]=e.target.dataset.n.split(',').map(Number);
+  centre.x+=x*unit*.03; centre.z+=z*unit*.03; updateBox();
+};
+
+// keep only the parts of the texture that the kept triangles use, so the file shrinks
+function trimTexture(map,uv,index){
+  const img=map.image, s=Math.min(1,4096/Math.max(img.width,img.height));
+  const c=document.createElement('canvas'); c.width=img.width*s; c.height=img.height*s;
+  const x=c.getContext('2d'); x.lineWidth=8; x.lineJoin='round';
+  for(let i=0;i<index.length;i+=3){
+    x.beginPath();
+    for(let k=0;k<3;k++){const v=index[i+k]; x[k?'lineTo':'moveTo'](uv.getX(v)*c.width,uv.getY(v)*c.height)}
+    x.closePath(); x.fill(); x.stroke();
+  }
+  x.globalCompositeOperation='source-in'; x.drawImage(img,0,0,c.width,c.height);
+  x.globalCompositeOperation='destination-over'; x.fillRect(0,0,c.width,c.height);
+  const t=new THREE.CanvasTexture(c);
+  t.flipY=false; t.colorSpace=map.colorSpace; t.wrapS=map.wrapS; t.wrapT=map.wrapT; t.channel=map.channel;
+  t.userData.mimeType='image/jpeg';
+  return t;
+}
+
+function extract(){
+  const box=limits(), group=new THREE.Group(), p=new THREE.Vector3(), mid=new THREE.Vector3();
+  const base=new THREE.Vector3(centre.x,box.min.y,centre.z);
+  model.updateMatrixWorld(true);
+  model.traverse(mesh=>{
+    if(!mesh.isMesh) return;
+    const g=mesh.geometry, pos=g.attributes.position, total=g.index?g.index.count:pos.count;
+    const at=i=>g.index?g.index.getX(i):i;
+    const remap=new Map(), old=[], index=[];
+    for(let i=0;i<total;i+=3){
+      mid.set(0,0,0);
+      for(let k=0;k<3;k++) mid.add(p.fromBufferAttribute(pos,at(i+k)).applyMatrix4(mesh.matrixWorld));
+      if(!box.containsPoint(mid.divideScalar(3))) continue;
+      for(let k=0;k<3;k++){
+        const v=at(i+k);
+        if(!remap.has(v)){remap.set(v,old.length); old.push(v)}
+        index.push(remap.get(v));
+      }
+    }
+    if(!index.length) return;
+    const geo=new THREE.BufferGeometry();
+    for(const [key,attr] of Object.entries(g.attributes)){
+      const out=new THREE.BufferAttribute(new attr.array.constructor(old.length*attr.itemSize),attr.itemSize,attr.normalized);
+      old.forEach((v,i)=>{for(let k=0;k<attr.itemSize;k++) out.setComponent(i,k,attr.getComponent(v,k))});
+      geo.setAttribute(key,out);
+    }
+    geo.setIndex(index);
+    geo.applyMatrix4(mesh.matrixWorld); geo.translate(-base.x,-base.y,-base.z);
+    const mat=mesh.material.clone();
+    if(mat.map&&geo.attributes.uv) mat.map=trimTexture(mat.map,geo.attributes.uv,index);
+    group.add(new THREE.Mesh(geo,mat));
+  });
+  return group;
+}
+
+$('cut').onclick=()=>{
+  say('Cutting…');
+  setTimeout(()=>{
+    const out=extract();
+    if(!out.children.length) return say('Nothing is inside the box. Make it bigger or lower Bottom.');
+    result=out; scene.add(result); model.visible=false; boxLines.visible=false;
+    const s=new THREE.Box3().setFromObject(result).getBoundingSphere(new THREE.Sphere());
+    frame(s.center,s.radius);
+    $('adjust').hidden=true; $('cut').hidden=true; $('save').hidden=false;
+    say('Check it from all sides. Save it, or Start over to adjust.');
+  },50);
+};
+
+$('save').onclick=async()=>{
+  say('Saving…');
+  try{
+    const data=await new GLTFExporter().parseAsync(result,{binary:true});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([data],{type:'model/gltf-binary'}));
+    a.download=name+'-product.glb'; a.click();
+    say(`Saved ${a.download} (${(data.byteLength/1048576).toFixed(1)} MB). The original file is unchanged.`);
+  }catch(err){say('Could not save: '+err.message)}
+};
+</script>
+</body></html>
