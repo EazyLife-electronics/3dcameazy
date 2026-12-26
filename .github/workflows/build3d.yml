@@ -1,0 +1,38 @@
+name: Build 3D model
+on:
+  push:
+    paths: ['captures/*.zip']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the newest capture
+        run: |
+          ZIP=$(ls captures/*.zip | sort | tail -1)
+          echo "NAME=$(basename "$ZIP" .zip)" >> "$GITHUB_ENV"
+          mkdir -p work/project/images
+          unzip -q "$ZIP" -d work/project/images
+
+      - name: Reconstruct with OpenDroneMap
+        run: |
+          docker run --rm -v "$PWD/work:/datasets" opendronemap/odm \
+            --project-path /datasets project \
+            --use-3dmesh --feature-quality high --pc-quality medium \
+            --mesh-size 300000 --mesh-octree-depth 11 \
+            --skip-orthophoto --skip-report
+
+      - name: Convert to GLB for the web
+        run: |
+          mkdir -p out
+          OBJ=$(ls work/project/odm_texturing/*.obj | head -1)
+          npx --yes obj2gltf@3.1.6 -i "$OBJ" -o "out/$NAME.glb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}-3d
+          path: out/*.glb
