@@ -18,7 +18,10 @@ button:disabled{opacity:.4}
 input{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #4b7a78;background:#0d2b31;color:inherit;font-size:16px}
 p{margin:10px 0;line-height:1.45}
 [hidden]{display:none!important}
-</style></head><body>
+model-viewer{width:100%;height:55vh;background:#0d2b31;border-radius:10px}
+a{color:#ffb627}
+</style>
+<script type="module" src="https://cdn.jsdelivr.net/npm/@google/model-viewer@4.0.0/dist/model-viewer.min.js"></script></head><body>
 <video id="v" playsinline muted></video>
 <canvas id="c"></canvas>
 <div class="bar" id="top"><b id="count">0 / 0</b><div id="hint"></div></div>
@@ -31,6 +34,7 @@ p{margin:10px 0;line-height:1.45}
   <p>Put the product on a patterned surface (newspaper works well) in soft, even light. Keep the product still and walk around it.</p>
   <p>Stand about an arm’s length away, centre it in the crosshair, then tap Start. Move until the amber dot sits in the ring and hold still. The photo takes itself.</p>
   <button class="go" id="start">Start camera</button>
+  <button id="view" hidden>Check my last 3D model</button>
   <p id="err"></p>
 </section>
 
@@ -38,12 +42,11 @@ p{margin:10px 0;line-height:1.45}
   <h2 id="sum"></h2>
   <input id="name" placeholder="Product name">
   <button id="save">Save photos (.zip)</button>
-  <h3 style="margin-top:20px">Build the 3D model on GitHub</h3>
-  <input id="repo" placeholder="owner/repository" autocapitalize="off">
-  <input id="token" type="password" placeholder="Fine-grained token (Contents: read and write)">
-  <button class="go" id="send">Upload and build</button>
+  <button class="go" id="send">Build 3D</button>
   <button id="back">Back to camera</button>
   <p id="status"></p>
+  <model-viewer id="mv" camera-controls auto-rotate hidden></model-viewer>
+  <p><a id="get" hidden>Download 3D model (.glb)</a></p>
 </section>
 
 <script>
@@ -148,7 +151,6 @@ $('undo').onclick=()=>{const s=shots.pop(); if(s?.t) s.t.done=false};
 $('done').onclick=()=>{
   $('out').hidden=false;
   $('sum').textContent=shots.length+' photos'+(shots.length<30?' (aim for 30 or more)':'');
-  $('repo').value=localStorage.getItem('repo')||''; $('token').value=localStorage.getItem('token')||'';
 };
 $('back').onclick=()=>$('out').hidden=true;
 
@@ -163,21 +165,56 @@ $('save').onclick=async()=>{
   a.href=URL.createObjectURL(await zip().generateAsync({type:'blob'}));
   a.download=fileName()+'.zip'; a.click();
 };
+// one-time setup link: #api=WORKER_URL&key=PASSCODE
+function readSetup(){
+  const h=new URLSearchParams(location.hash.slice(1));
+  if(h.get('api')&&h.get('key')){
+    localStorage.setItem('api',h.get('api').replace(/\/+$/,''));
+    localStorage.setItem('key',h.get('key'));
+    history.replaceState(null,'',location.pathname);
+  }
+}
+readSetup(); addEventListener('hashchange',readSetup);
+const api=(path,opt={})=>fetch(localStorage.getItem('api')+path,{...opt,headers:{'X-App-Key':localStorage.getItem('key')||''}});
+const say=t=>$('status').textContent=t;
+
 $('send').onclick=async()=>{
-  const repo=$('repo').value.trim(), token=$('token').value.trim(), st=$('status');
-  if(shots.length<15) return st.textContent='Take at least 15 photos first.';
-  if(!repo||!token) return st.textContent='Enter the repository and token.';
-  $('send').disabled=true; st.textContent='Uploading. Keep this page open…';
+  if(!localStorage.getItem('api')) return say('Open your setup link once on this phone first.');
+  if(shots.length<15) return say('Take at least 15 photos first.');
+  $('send').disabled=true; say('Uploading. Keep this page open…');
   try{
-    localStorage.setItem('repo',repo); localStorage.setItem('token',token);
-    const path='captures/'+Date.now()+'-'+fileName()+'.zip';
-    const res=await fetch(`https://api.github.com/repos/${repo}/contents/${path}`,{method:'PUT',
-      headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'},
-      body:JSON.stringify({message:'capture '+fileName(),content:await zip().generateAsync({type:'base64'})})});
-    if(!res.ok) throw Error(res.status+' '+(await res.json()).message);
-    st.innerHTML=`Uploaded. <a style="color:#ffb627" href="https://github.com/${encodeURI(repo)}/actions">Watch the build</a>`;
-  }catch(e){st.textContent='Upload failed: '+e.message}
-  $('send').disabled=false;
+    const id=Date.now()+'-'+fileName();
+    const body=JSON.stringify({message:'capture '+id,content:await zip().generateAsync({type:'base64'})});
+    const res=await api('/upload?id='+id,{method:'POST',body});
+    if(!res.ok) throw Error(res.status+' '+await res.text());
+    localStorage.setItem('last',id); watch(id);
+  }catch(e){say('Upload failed: '+e.message); $('send').disabled=false}
+};
+
+let timer;
+async function watch(id){
+  clearTimeout(timer);
+  try{
+    const r=await api('/status?id='+id);
+    if(r.status===401) return say('Wrong passcode. Open your setup link again.');
+    if((await r.json()).ready){
+      say('Loading your model…');
+      const m=await api('/model?id='+id);
+      if(!m.ok) throw Error();
+      const url=URL.createObjectURL(await m.blob());
+      $('mv').src=url; $('mv').hidden=false;
+      $('get').href=url; $('get').download=id+'.glb'; $('get').hidden=false;
+      $('send').disabled=false;
+      return say('Your model is ready. Drag to turn it.');
+    }
+    say('Building. This can take a long while. You can close the app and check later. If it never finishes, look in the Actions tab on GitHub.');
+  }catch{say('Could not reach the server. Trying again…')}
+  timer=setTimeout(()=>watch(id),30000);
+}
+if(localStorage.getItem('last')) $('view').hidden=false;
+$('view').onclick=()=>{
+  $('intro').hidden=true; $('out').hidden=false; $('sum').textContent='Your last model';
+  watch(localStorage.getItem('last'));
 };
 addEventListener('beforeunload',e=>{if(shots.length)e.preventDefault()});
 </script>
