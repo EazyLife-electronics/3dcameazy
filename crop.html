@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>EazyLife product cut-out</title>
 <style>
 *{box-sizing:border-box;margin:0}
-html,body{height:100%;background:#061a1f;color:#eefaf7;font:15px system-ui,sans-serif}
+html,body{height:100%;overflow:hidden;touch-action:none;background:#061a1f;color:#eefaf7;font:15px system-ui,sans-serif}
 body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 #view{flex:1;min-height:0;position:relative;touch-action:none}
 canvas{display:block}
@@ -34,6 +34,7 @@ button:disabled{opacity:.4}
 <div class="row">
   <button id="open">Open file</button>
   <button id="restart" disabled>Start over</button>
+  <button id="home" disabled>Recenter</button>
   <button id="cut" class="go" disabled>Cut out</button>
   <button id="save" class="go" hidden>Save product</button>
 </div>
@@ -57,7 +58,7 @@ const boxLines=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeome
   new THREE.LineBasicMaterial({color:'#ffb627',depthTest:false}));
 boxLines.visible=false; boxLines.renderOrder=2; scene.add(boxLines);
 
-let model=null, result=null, name='product', points=[], unit=1, floorY=0, centre=null, size=1;
+let homeView=null, model=null, result=null, name='product', points=[], unit=1, floorY=0, centre=null, size=1;
 
 new ResizeObserver(()=>{
   const w=view.clientWidth, h=view.clientHeight;
@@ -66,6 +67,8 @@ new ResizeObserver(()=>{
 renderer.setAnimationLoop(()=>{controls.update(); renderer.render(scene,camera)});
 
 function frame(target,radius){
+  homeView=[target.clone(),radius]; $('home').disabled=false;
+  controls.minDistance=radius*.2; controls.maxDistance=radius*20;
   controls.target.copy(target);
   camera.position.copy(target).add(new THREE.Vector3(1,.8,1).normalize().multiplyScalar(radius*2.5));
   camera.near=radius/200; camera.far=radius*200; camera.updateProjectionMatrix();
@@ -97,6 +100,10 @@ function reset(){
   say('1. Pinch in close. Tap 3 spread-out spots on the surface under the product (1 of 3).');
 }
 $('restart').onclick=reset;
+$('home').onclick=()=>{if(homeView) frame(...homeView)};
+// stop the browser from zooming the page itself
+['gesturestart','gesturechange'].forEach(t=>document.addEventListener(t,e=>e.preventDefault()));
+document.addEventListener('touchmove',e=>{if(e.touches.length>1) e.preventDefault()},{passive:false});
 
 // a tap is a press that hardly moves; drags still rotate the view
 let down=null;
