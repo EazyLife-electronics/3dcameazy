@@ -42,6 +42,8 @@ a{color:#ffb627}
   <p id="tip"></p>
   <button class="go" id="start">Start camera</button>
   <button id="view">Open my newest 3D model</button>
+  <button id="pick">Open a saved file (.glb)</button>
+  <input id="file" type="file" hidden>
   <p id="err"></p>
 </section>
 
@@ -266,7 +268,7 @@ const applyTurn=()=>{
   mv.updateComplete.then(()=>mv.updateFraming());
 };
 function showModel(url,id){
-  mv.dataset.id=id; mv.src=url;
+  mv.dataset.id=id; mv.src=url; mv.cameraTarget='auto auto auto'; mv.fieldOfView='auto';
   try{turn=JSON.parse(localStorage.getItem('turn:'+id))||[0,0,0]}catch{turn=[0,0,0]}
   mv.orientation=turn.map(n=>n+'deg').join(' ');
   $('viewer').hidden=false; $('openv').hidden=false;
@@ -305,6 +307,17 @@ $('reset').onclick=async()=>{
 };
 $('close').onclick=()=>$('viewer').hidden=true;
 $('openv').onclick=()=>$('viewer').hidden=false;
+
+// open a model already saved on the phone
+$('pick').onclick=()=>$('file').click();
+$('file').onchange=e=>{
+  const f=e.target.files[0]; e.target.value='';
+  if(!f) return;
+  if(!f.name.toLowerCase().endsWith('.glb')) return $('err').textContent='Choose a file that ends in .glb';
+  $('err').textContent='';
+  showModel(URL.createObjectURL(f),f.name.slice(0,-4));
+  $('openv').hidden=true;
+};
 
 addEventListener('beforeunload',e=>{if(shots.length)e.preventDefault()});
 </script>
