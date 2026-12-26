@@ -33,8 +33,11 @@ a{color:#ffb627}
   <h1>Scan a product</h1>
   <p>Put the product on a patterned surface (newspaper works well) in soft, even light. Keep the product still and walk around it.</p>
   <p>Stand about an arm’s length away, centre it in the crosshair, then tap Start. Move until the amber dot sits in the ring and hold still. The photo takes itself.</p>
+  <p>Product size</p>
+  <div id="modes"><button data-m="small">Small</button><button data-m="medium">Medium</button><button data-m="big">Big</button></div>
+  <p id="tip"></p>
   <button class="go" id="start">Start camera</button>
-  <button id="view" hidden>Check my last 3D model</button>
+  <button id="view">Open my newest 3D model</button>
   <p id="err"></p>
 </section>
 
@@ -52,7 +55,13 @@ a{color:#ffb627}
 <script>
 const $=id=>document.getElementById(id), v=$('v'), c=$('c'), x=c.getContext('2d');
 const rad=Math.PI/180;
-const RINGS=[[10,16],[35,14],[60,10]];   // [elevation in degrees, photos in ring]
+// rings are [elevation in degrees, photos in ring]; size is the dome radius on screen
+const MODES={
+  small:{size:.3, rings:[[15,12],[40,10],[65,6]], tip:'28 photos. For small items such as modules and accessories. Fill the frame, but keep the phone far enough to stay sharp.'},
+  medium:{size:.42, rings:[[10,16],[35,14],[60,10]], tip:'40 photos. For boxes, appliances and most products.'},
+  big:{size:.47, rings:[[0,24],[20,22],[40,16],[60,8]], tip:'70 photos. For furniture, machines and other large things. Skip any height you cannot reach.'}
+};
+let mode='medium';
 let targets=[], shots=[], pose=null, az0=0, holdFrom=0, last=null, busy=false, wake=null;
 
 const dir=(az,el)=>[Math.sin(az)*Math.cos(el), Math.cos(az)*Math.cos(el), Math.sin(el)];
@@ -73,13 +82,23 @@ function onTilt(e){
 
 function build(){
   targets=[];
-  RINGS.forEach(([el,n],ring)=>{
+  MODES[mode].rings.forEach(([el,n],ring)=>{
     for(let i=0;i<n;i++){
       const k=ring%2? n-1-i : i;        // snake between rings
       targets.push({p:dir(az0+k*2*Math.PI/n, el*rad), done:false});
     }
   });
 }
+
+function setMode(m){
+  mode=MODES[m]?m:'medium'; localStorage.setItem('mode',mode);
+  document.querySelectorAll('#modes button').forEach(b=>{
+    const on=b.dataset.m===mode; b.classList.toggle('go',on); b.setAttribute('aria-pressed',on);
+  });
+  $('tip').textContent=MODES[mode].tip;
+}
+$('modes').onclick=e=>{if(e.target.dataset.m) setMode(e.target.dataset.m)};
+setMode(localStorage.getItem('mode'));
 
 $('start').onclick=async()=>{
   try{
@@ -106,7 +125,7 @@ function nextTarget(){ return targets.find(t=>!t.done) }
 function alignedTarget(){ return targets.find(t=>!t.done && dot(t.p,pose.eye)>Math.cos(6*rad)) }
 
 function draw(now){
-  const W=c.width=innerWidth, H=c.height=innerHeight, cx=W/2, cy=H/2, R=W*.42;
+  const W=c.width=innerWidth, H=c.height=innerHeight, cx=W/2, cy=H/2, R=W*MODES[mode].size;
   x.clearRect(0,0,W,H);
   const nxt=nextTarget();
   targets.forEach(t=>{
@@ -150,7 +169,7 @@ $('snap').onclick=()=>capture(alignedTarget());
 $('undo').onclick=()=>{const s=shots.pop(); if(s?.t) s.t.done=false};
 $('done').onclick=()=>{
   $('out').hidden=false;
-  $('sum').textContent=shots.length+' photos'+(shots.length<30?' (aim for 30 or more)':'');
+  $('sum').textContent=shots.length+' photos'+(shots.length<targets.length*.75?' (aim for '+Math.ceil(targets.length*.75)+' or more)':'');
 };
 $('back').onclick=()=>$('out').hidden=true;
 
@@ -211,10 +230,19 @@ async function watch(id){
   }catch{say('Could not reach the server. Trying again…')}
   timer=setTimeout(()=>watch(id),30000);
 }
-if(localStorage.getItem('last')) $('view').hidden=false;
-$('view').onclick=()=>{
-  $('intro').hidden=true; $('out').hidden=false; $('sum').textContent='Your last model';
-  watch(localStorage.getItem('last'));
+$('view').onclick=async()=>{
+  $('intro').hidden=true; $('out').hidden=false; $('sum').textContent='Your newest model';
+  say('Looking for your model…');
+  try{
+    // ask GitHub for the newest release, so this works on any phone or browser
+    const r=await fetch('https://api.github.com/repos/eazylife-electronics/3dcameazy/releases/latest');
+    if(!r.ok) throw Error();
+    const rel=await r.json(), file=rel.assets.find(f=>f.name.endsWith('.glb'));
+    if(!file) throw Error();
+    if(localStorage.getItem('api')) return watch(rel.tag_name);
+    $('get').href=file.browser_download_url; $('get').hidden=false;
+    say('Download the model below. To view it inside the app, open your setup link once.');
+  }catch{say('No finished model found yet. Check your connection or try again later.')}
 };
 addEventListener('beforeunload',e=>{if(shots.length)e.preventDefault()});
 </script>
