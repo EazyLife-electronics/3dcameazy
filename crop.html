@@ -27,11 +27,12 @@ button:disabled{opacity:.4}
 <div id="view"></div>
 <div id="adjust" hidden>
   <div class="row" id="shapes"><span>Shape</span><button data-s="box" class="go" aria-pressed="true">Box</button><button data-s="sphere" aria-pressed="false">Sphere</button></div>
-  <div class="row"><span>Width</span><input type="range" id="w" min="0.05" max="3" step="0.01"></div>
-  <div class="row"><span>Depth</span><input type="range" id="d" min="0.05" max="3" step="0.01"></div>
-  <div class="row"><span>Height</span><input type="range" id="h" min="0.05" max="3" step="0.01"></div>
+  <div class="row sphere-only" hidden><span>Radius</span><input type="range" id="rad" min="0.05" max="1.5" step="0.005"></div>
+  <div class="row box-only"><span>Width</span><input type="range" id="w" min="0.05" max="3" step="0.01"></div>
+  <div class="row box-only"><span>Depth</span><input type="range" id="d" min="0.05" max="3" step="0.01"></div>
+  <div class="row box-only"><span>Height</span><input type="range" id="h" min="0.05" max="3" step="0.01"></div>
   <div class="row"><span>Bottom</span><input type="range" id="b" min="-0.2" max="0.8" step="0.005"></div>
-  <div class="row" id="nudge"><span>Move</span><button data-n="-1,0">X −</button><button data-n="1,0">X +</button><button data-n="0,-1">Z −</button><button data-n="0,1">Z +</button></div>
+  <div class="row" id="nudge"><span>Move</span><button data-n="-1,0">X −</button><button data-n="1,0">X +</button><button data-n="0,-1">Z −</button><button data-n="0,1">Z +</button><button class="sphere-only" data-y="-1" hidden>Down</button><button class="sphere-only" data-y="1" hidden>Up</button></div>
 </div>
 <div class="row">
   <button id="open">Open file</button>
@@ -99,7 +100,7 @@ const shapes={
 // the ring where the sphere meets the Bottom cut
 const disc=new THREE.CircleGeometry(r,64).rotateX(-Math.PI/2);
 const base=shapeOf(disc,lines(circle(t=>[r*Math.cos(t),0,r*Math.sin(t)])),null);
-let shape='box';
+let shape='box', lift=.3;   // sphere centre height above the surface
 const hideShapes=()=>{shapes.box.visible=shapes.sphere.visible=base.visible=false};
 
 let homeView=null, model=null, result=null, name='product', points=[], unit=1, floorY=0, centre=null, size=1;
@@ -193,18 +194,19 @@ function level(){
   model.quaternion.copy(q); model.updateMatrixWorld(true);
   const mid=a.clone().add(b).add(c).divideScalar(3).applyQuaternion(q);
   floorY=mid.y; marks.clear(); frame(mid,unit);
-  $('w').value=$('d').value=.6; $('h').value=.6; $('b').value=.03;
+  $('w').value=$('d').value=.6; $('h').value=.6; $('rad').value=.35; lift=.3; $('b').value=.03;
   say('2. The surface is now level. Tap the product.');
 }
 
-// The box starts at Bottom. The sphere stays put and Bottom slices off what is below it.
+// The box starts at Bottom. The sphere is moved freely and Bottom slices off what is below it.
 function limits(){
-  const w=$('w').value*unit, d=$('d').value*unit, h=$('h').value*unit, floor=floorY+$('b').value*unit;
+  const floor=floorY+$('b').value*unit, radius=$('rad').value*unit, round=shape==='sphere';
+  const w=round?radius*2:$('w').value*unit, d=round?radius*2:$('d').value*unit, h=round?radius*2:$('h').value*unit;
   const size=new THREE.Vector3(w,h,d);
-  const mid=new THREE.Vector3(centre.x,(shape==='box'?floor:floorY)+h/2,centre.z);
+  const mid=new THREE.Vector3(centre.x,round?floorY+lift*unit:floor+h/2,centre.z);
   const inside=p=>shape==='box'
     ? Math.abs(p.x-mid.x)<=w/2 && Math.abs(p.z-mid.z)<=d/2 && p.y>=floor && p.y<=floor+h
-    : p.y>=floor && ((p.x-mid.x)/(w/2))**2+((p.y-mid.y)/(h/2))**2+((p.z-mid.z)/(d/2))**2<=1;
+    : p.y>=floor && p.distanceTo(mid)<=radius;
   return {size,mid,floor,inside};
 }
 function updateBox(){
@@ -223,10 +225,13 @@ $('shapes').onclick=e=>{
   for(const b of $('shapes').querySelectorAll('button')){
     const on=b.dataset.s===shape; b.classList.toggle('go',on); b.setAttribute('aria-pressed',on);
   }
+  document.querySelectorAll('.box-only').forEach(el=>el.hidden=shape!=='box');
+  document.querySelectorAll('.sphere-only').forEach(el=>el.hidden=shape!=='sphere');
   if(centre) updateBox();
 };
-['w','d','h','b'].forEach(id=>$(id).oninput=updateBox);
+['w','d','h','b','rad'].forEach(id=>$(id).oninput=updateBox);
 $('nudge').onclick=e=>{
+  if(e.target.dataset.y){lift+=e.target.dataset.y*.03; return updateBox()}
   if(!e.target.dataset.n) return;
   const [x,z]=e.target.dataset.n.split(',').map(Number);
   centre.x+=x*unit*.03; centre.z+=z*unit*.03; updateBox();
