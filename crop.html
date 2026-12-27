@@ -26,11 +26,12 @@ button:disabled{opacity:.4}
 <div id="msg">Open the .glb file you downloaded.</div>
 <div id="view"></div>
 <div id="adjust" hidden>
+  <div class="row" id="shapes"><span>Shape</span><button data-s="box" class="go" aria-pressed="true">Box</button><button data-s="sphere" aria-pressed="false">Sphere</button></div>
   <div class="row"><span>Width</span><input type="range" id="w" min="0.05" max="3" step="0.01"></div>
   <div class="row"><span>Depth</span><input type="range" id="d" min="0.05" max="3" step="0.01"></div>
   <div class="row"><span>Height</span><input type="range" id="h" min="0.05" max="3" step="0.01"></div>
   <div class="row"><span>Bottom</span><input type="range" id="b" min="-0.2" max="0.8" step="0.005"></div>
-  <div class="row" id="nudge"><span>Box</span><button data-n="-1,0">X −</button><button data-n="1,0">X +</button><button data-n="0,-1">Z −</button><button data-n="0,1">Z +</button></div>
+  <div class="row" id="nudge"><span>Move</span><button data-n="-1,0">X −</button><button data-n="1,0">X +</button><button data-n="0,-1">Z −</button><button data-n="0,1">Z +</button></div>
 </div>
 <div class="row">
   <button id="open">Open file</button>
@@ -68,9 +69,38 @@ scene.add(new THREE.AmbientLight(0xffffff,3));
 const camera=new THREE.PerspectiveCamera(45,1,.01,10000);
 const controls=new OrbitControls(camera,renderer.domElement);
 const marks=new THREE.Group(); scene.add(marks);
-const boxLines=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1,1,1)),
-  new THREE.LineBasicMaterial({color:'#ffb627',depthTest:false}));
-boxLines.visible=false; boxLines.renderOrder=2; scene.add(boxLines);
+// Cut shape: a see-through surface and outline, with a fainter copy wherever the model is in front.
+renderer.localClippingEnabled=true;
+const floorClip=new THREE.Plane(new THREE.Vector3(0,1,0),0);   // trims the sphere at Bottom
+const paint=(Type,opacity,hidden,clip)=>new Type({color:'#ffb627',transparent:true,opacity,depthWrite:false,
+  depthFunc:hidden?THREE.GreaterDepth:THREE.LessEqualDepth,side:THREE.DoubleSide,clippingPlanes:clip});
+function shapeOf(surface,outline,clip){
+  const g=new THREE.Group();
+  for(const hidden of [false,true]) g.add(
+    new THREE.Mesh(surface,paint(THREE.MeshBasicMaterial,hidden?.06:.18,hidden,clip)),
+    new THREE.LineSegments(outline,paint(THREE.LineBasicMaterial,hidden?.3:1,hidden,clip)));
+  g.visible=false; scene.add(g); return g;
+}
+function circle(at){   // points along a loop, as line segment pairs
+  const out=[];
+  for(let i=0;i<64;i++) for(const k of [i,i+1]) out.push(new THREE.Vector3(...at(k/64*Math.PI*2)));
+  return out;
+}
+const lines=pts=>new THREE.BufferGeometry().setFromPoints(pts);
+const r=.5;
+const cube=new THREE.BoxGeometry(1,1,1);
+const shapes={
+  box:shapeOf(cube,new THREE.EdgesGeometry(cube),null),
+  sphere:shapeOf(new THREE.SphereGeometry(r,48,32),lines([
+    ...circle(t=>[r*Math.cos(t),0,r*Math.sin(t)]),
+    ...circle(t=>[r*Math.cos(t),r*Math.sin(t),0]),
+    ...circle(t=>[0,r*Math.sin(t),r*Math.cos(t)])]),[floorClip])
+};
+// the ring where the sphere meets the Bottom cut
+const disc=new THREE.CircleGeometry(r,64).rotateX(-Math.PI/2);
+const base=shapeOf(disc,lines(circle(t=>[r*Math.cos(t),0,r*Math.sin(t)])),null);
+let shape='box';
+const hideShapes=()=>{shapes.box.visible=shapes.sphere.visible=base.visible=false};
 
 let homeView=null, model=null, result=null, name='product', points=[], unit=1, floorY=0, centre=null, size=1;
 
@@ -111,7 +141,7 @@ addEventListener('message',e=>{
 
 function reset(){
   if(result){scene.remove(result); result=null}
-  points=[]; centre=null; marks.clear(); boxLines.visible=false;
+  points=[]; centre=null; marks.clear(); hideShapes();
   model.visible=true; model.quaternion.identity(); model.updateMatrixWorld(true);
   const s=new THREE.Box3().setFromObject(model).getBoundingSphere(new THREE.Sphere());
   size=s.radius; frame(s.center,size*.6);
@@ -148,7 +178,7 @@ function tap(p){
     level();
   }else{
     centre=p.clone(); $('adjust').hidden=false; $('cut').disabled=false; updateBox();
-    say('3. Fit the orange box around the product, then Cut out. Raise Bottom to remove the surface.');
+    say('3. Fit the orange shape around the product, then Cut out. Raise Bottom to remove the surface.');
   }
 }
 
@@ -167,13 +197,34 @@ function level(){
   say('2. The surface is now level. Tap the product.');
 }
 
+// The box starts at Bottom. The sphere stays put and Bottom slices off what is below it.
 function limits(){
-  const w=$('w').value*unit, d=$('d').value*unit, h=$('h').value*unit, y=floorY+$('b').value*unit;
-  return new THREE.Box3(new THREE.Vector3(centre.x-w/2,y,centre.z-d/2),new THREE.Vector3(centre.x+w/2,y+h,centre.z+d/2));
+  const w=$('w').value*unit, d=$('d').value*unit, h=$('h').value*unit, floor=floorY+$('b').value*unit;
+  const size=new THREE.Vector3(w,h,d);
+  const mid=new THREE.Vector3(centre.x,(shape==='box'?floor:floorY)+h/2,centre.z);
+  const inside=p=>shape==='box'
+    ? Math.abs(p.x-mid.x)<=w/2 && Math.abs(p.z-mid.z)<=d/2 && p.y>=floor && p.y<=floor+h
+    : p.y>=floor && ((p.x-mid.x)/(w/2))**2+((p.y-mid.y)/(h/2))**2+((p.z-mid.z)/(d/2))**2<=1;
+  return {size,mid,floor,inside};
 }
 function updateBox(){
-  const box=limits(); box.getSize(boxLines.scale); box.getCenter(boxLines.position); boxLines.visible=true;
+  const {size,mid,floor}=limits(), g=shapes[shape];
+  hideShapes(); g.visible=true; g.scale.copy(size); g.position.copy(mid);
+  floorClip.constant=-floor;
+  const t=(floor-mid.y)/(size.y/2);
+  if(shape==='sphere'&&Math.abs(t)<1){
+    const k=Math.sqrt(1-t*t);
+    base.visible=true; base.scale.set(size.x*k,1,size.z*k); base.position.set(mid.x,floor,mid.z);
+  }
 }
+$('shapes').onclick=e=>{
+  if(!e.target.dataset.s) return;
+  shape=e.target.dataset.s;
+  for(const b of $('shapes').querySelectorAll('button')){
+    const on=b.dataset.s===shape; b.classList.toggle('go',on); b.setAttribute('aria-pressed',on);
+  }
+  if(centre) updateBox();
+};
 ['w','d','h','b'].forEach(id=>$(id).oninput=updateBox);
 $('nudge').onclick=e=>{
   if(!e.target.dataset.n) return;
@@ -200,8 +251,8 @@ function trimTexture(map,uv,index){
 }
 
 function extract(){
-  const box=limits(), group=new THREE.Group(), p=new THREE.Vector3(), mid=new THREE.Vector3();
-  const base=new THREE.Vector3(centre.x,box.min.y,centre.z);
+  const cut=limits(), group=new THREE.Group(), p=new THREE.Vector3(), mid=new THREE.Vector3();
+  const origin=new THREE.Vector3(centre.x,cut.floor,centre.z);
   model.updateMatrixWorld(true);
   model.traverse(mesh=>{
     if(!mesh.isMesh) return;
@@ -211,7 +262,7 @@ function extract(){
     for(let i=0;i<total;i+=3){
       mid.set(0,0,0);
       for(let k=0;k<3;k++) mid.add(p.fromBufferAttribute(pos,at(i+k)).applyMatrix4(mesh.matrixWorld));
-      if(!box.containsPoint(mid.divideScalar(3))) continue;
+      if(!cut.inside(mid.divideScalar(3))) continue;
       for(let k=0;k<3;k++){
         const v=at(i+k);
         if(!remap.has(v)){remap.set(v,old.length); old.push(v)}
@@ -226,7 +277,7 @@ function extract(){
       geo.setAttribute(key,out);
     }
     geo.setIndex(index);
-    geo.applyMatrix4(mesh.matrixWorld); geo.translate(-base.x,-base.y,-base.z);
+    geo.applyMatrix4(mesh.matrixWorld); geo.translate(-origin.x,-origin.y,-origin.z);
     const mat=mesh.material.clone();
     if(mat.map&&geo.attributes.uv) mat.map=trimTexture(mat.map,geo.attributes.uv,index);
     group.add(new THREE.Mesh(geo,mat));
@@ -238,8 +289,8 @@ $('cut').onclick=()=>{
   say('Cutting…');
   setTimeout(()=>{
     const out=extract();
-    if(!out.children.length) return say('Nothing is inside the box. Make it bigger or lower Bottom.');
-    result=out; scene.add(result); model.visible=false; boxLines.visible=false;
+    if(!out.children.length) return say('Nothing is inside the shape. Make it bigger or lower Bottom.');
+    result=out; scene.add(result); model.visible=false; hideShapes();
     const s=new THREE.Box3().setFromObject(result).getBoundingSphere(new THREE.Sphere());
     frame(s.center,s.radius);
     $('adjust').hidden=true; $('cut').hidden=true; $('save').hidden=false;
