@@ -22,6 +22,7 @@ button:disabled{opacity:.4}
 "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
 "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 </head><body>
+<a href="./" id="toscan" style="color:#ffb627;padding:8px 12px 0" hidden>Back to scanning</a>
 <div id="msg">Open the .glb file you downloaded.</div>
 <div id="view"></div>
 <div id="adjust" hidden>
@@ -39,6 +40,19 @@ button:disabled{opacity:.4}
   <button id="save" class="go" hidden>Save product</button>
 </div>
 <input type="file" id="file" hidden>
+<script>
+if(window.AndroidApp){
+  const send=async a=>{
+    const b=await (await fetch(a.href)).blob(), r=new FileReader();
+    r.onload=()=>alert(AndroidApp.save(a.download,r.result.split(',')[1]));
+    r.readAsDataURL(b);
+  };
+  const click=HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click=function(){this.download&&this.href.startsWith('blob:')?send(this):click.call(this)};
+  addEventListener('click',e=>{const a=e.target.closest('a[download]'); if(a?.href.startsWith('blob:')){e.preventDefault();send(a)}});
+}
+</script>
+<script>if(window===parent) document.getElementById('toscan').hidden=false</script>
 <script type="module">
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
@@ -77,18 +91,23 @@ function frame(target,radius){
 const draco=new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
 const loader=new GLTFLoader().setDRACOLoader(draco);
 $('open').onclick=()=>$('file').click();
-$('file').onchange=async e=>{
-  const f=e.target.files[0]; e.target.value='';
-  if(!f) return;
+async function openModel(f,fileName){
   say('Loading…');
   try{
     const gltf=await loader.parseAsync(await f.arrayBuffer(),'');
     if(model) scene.remove(model);
     model=new THREE.Group(); model.add(gltf.scene); scene.add(model);
-    name=f.name.replace(/\.glb$/i,'');
+    name=fileName.replace(/\.glb$/i,'');
     reset();
   }catch(err){say('Could not open that file: '+err.message)}
+}
+$('file').onchange=e=>{
+  const f=e.target.files[0]; e.target.value='';
+  if(f) openModel(f,f.name);
 };
+addEventListener('message',e=>{
+  if(e.origin===location.origin&&e.data?.glb) openModel(e.data.glb,e.data.name);
+});
 
 function reset(){
   if(result){scene.remove(result); result=null}

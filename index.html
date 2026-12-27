@@ -24,8 +24,15 @@ model-viewer{width:100%;flex:1;min-height:0;background:#0d2b31}
 .row span{width:44px;font-size:13px}
 .row button{flex:1;margin:0;padding:10px 0;font-size:14px}
 a{color:#ffb627}
+#tabs{position:fixed;z-index:10;top:0;left:0;right:0;display:flex;gap:6px;padding:calc(6px + env(safe-area-inset-top)) 10px 6px;background:#061a1f}
+#tabs button{flex:1;margin:0}
+body:not(.crop):has(#intro[hidden]) #tabs,body:not(.crop):has(#viewer:not([hidden])) #tabs{display:none}
+#intro{padding-top:calc(84px + env(safe-area-inset-top))}
+#cropframe{position:fixed;z-index:9;left:0;border:0;width:100%;top:calc(58px + env(safe-area-inset-top));height:calc(100% - 58px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
 </style>
 <script type="module" src="https://cdn.jsdelivr.net/npm/@google/model-viewer@4.0.0/dist/model-viewer.min.js"></script></head><body>
+<nav id="tabs"><button id="tscan" class="go" aria-pressed="true">Scan</button><button id="tcrop" aria-pressed="false">Crop</button></nav>
+<iframe id="cropframe" title="Crop a model" hidden></iframe>
 <video id="v" playsinline muted></video>
 <canvas id="c"></canvas>
 <div class="bar" id="top"><b id="count">0 / 0</b><div id="hint"></div></div>
@@ -45,6 +52,7 @@ a{color:#ffb627}
   <button id="pick">Open a saved file (.glb)</button>
   <input id="file" type="file" hidden>
   <p id="err"></p>
+  <div id="setup" hidden><input id="link" placeholder="Paste your setup link"><button id="savelink">Save setup link</button></div>
 </section>
 
 <section class="panel" id="out" hidden>
@@ -64,9 +72,21 @@ a{color:#ffb627}
   <div class="row" id="pan"><span>Move</span><button data-p="-1,0" aria-label="Move left">←</button><button data-p="1,0" aria-label="Move right">→</button><button data-p="0,1" aria-label="Move up">↑</button><button data-p="0,-1" aria-label="Move down">↓</button></div>
   <div class="row"><span>Zoom</span><button id="zin">Zoom in</button><button id="zout">Zoom out</button><button id="spin" aria-pressed="false">Spin</button></div>
   <div class="row" id="fix"><span>Level</span><button data-r="1,15">Tip</button><button data-r="0,15">Lean</button><button data-r="2,15">Turn</button><button id="level0">Undo all</button></div>
-  <div class="row"><button id="reset">Reset view</button><button class="go" id="close">Close</button></div>
+  <div class="row"><button id="reset">Reset view</button><button id="tocrop">Crop this model</button><button class="go" id="close">Close</button></div>
 </section>
 
+<script>
+if(window.AndroidApp){
+  const send=async a=>{
+    const b=await (await fetch(a.href)).blob(), r=new FileReader();
+    r.onload=()=>alert(AndroidApp.save(a.download,r.result.split(',')[1]));
+    r.readAsDataURL(b);
+  };
+  const click=HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click=function(){this.download&&this.href.startsWith('blob:')?send(this):click.call(this)};
+  addEventListener('click',e=>{const a=e.target.closest('a[download]'); if(a?.href.startsWith('blob:')){e.preventDefault();send(a)}});
+}
+</script>
 <script>
 const $=id=>document.getElementById(id), v=$('v'), c=$('c'), x=c.getContext('2d');
 const rad=Math.PI/180;
@@ -267,7 +287,34 @@ const applyTurn=()=>{
   localStorage.setItem('turn:'+mv.dataset.id,JSON.stringify(turn));
   mv.updateComplete.then(()=>mv.updateFraming());
 };
+let shown=null;   // model currently in the viewer, handed to the crop tab
+function tab(crop){
+  document.body.classList.toggle('crop',crop);
+  const f=$('cropframe'); f.hidden=!crop;
+  for(const [b,on] of [[$('tscan'),!crop],[$('tcrop'),crop]]){b.classList.toggle('go',on); b.setAttribute('aria-pressed',on)}
+  if(crop&&!f.src) f.src='crop.html';
+}
+$('tscan').onclick=()=>tab(false);
+$('tcrop').onclick=()=>tab(true);
+$('tocrop').onclick=async()=>{
+  const f=$('cropframe'), {url,id}=shown, glb=await (await fetch(url)).blob();
+  const hand=()=>f.contentWindow.postMessage({glb,name:id},location.origin);
+  const loaded=!!f.src;
+  if(!loaded) f.addEventListener('load',hand,{once:true});
+  $('viewer').hidden=true; tab(true);
+  if(loaded) hand();
+};
+if(window.AndroidApp){
+  $('setup').hidden=false;
+  $('savelink').onclick=()=>{
+    const h=$('link').value.trim().split('#')[1];
+    const p=new URLSearchParams(h||'');
+    if(!p.get('api')||!p.get('key')) return $('err').textContent='That is not a setup link. It should contain #api= and &key=';
+    location.hash=h; $('link').value=''; $('err').textContent='Setup link saved.';
+  };
+}
 function showModel(url,id){
+  shown={url,id};
   mv.dataset.id=id; mv.src=url; mv.cameraTarget='auto auto auto'; mv.fieldOfView='auto';
   try{turn=JSON.parse(localStorage.getItem('turn:'+id))||[0,0,0]}catch{turn=[0,0,0]}
   mv.orientation=turn.map(n=>n+'deg').join(' ');
