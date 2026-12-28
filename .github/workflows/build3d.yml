@@ -3,6 +3,10 @@ on:
   push:
     paths: ['captures/*.zip']
   workflow_dispatch:
+    inputs:
+      capture:
+        description: 'Capture to build (leave empty for the newest)'
+        required: false
 
 permissions:
   contents: write
@@ -14,9 +18,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unpack the newest capture
+      - name: Unpack the chosen capture
+        env:
+          CAPTURE: ${{ inputs.capture }}
         run: |
-          ZIP=$(ls captures/*.zip | sort | tail -1)
+          if [ -n "$CAPTURE" ]; then
+            ZIP="captures/$(basename "$CAPTURE" .zip).zip"
+            test -f "$ZIP" || { echo "No capture called $CAPTURE"; exit 1; }
+          else
+            ZIP=$(ls captures/*.zip | sort | tail -1)
+          fi
           echo "NAME=$(basename "$ZIP" .zip)" >> "$GITHUB_ENV"
           mkdir -p work/project/images
           unzip -q "$ZIP" -d work/project/images
