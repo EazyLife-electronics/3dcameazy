@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
         if (!HOST.equals(u.getHost()) || u.getPath() == null || !u.getPath().startsWith(BASE)) return null;
         String file = u.getPath().substring(BASE.length());
         if (file.isEmpty()) file = "index.html";
+        if (file.startsWith("model/")) return model(u);
         if (!file.equals("index.html") && !file.equals("crop.html")) return null;
         try { return new WebResourceResponse("text/html", "utf-8", getAssets().open(file)); }
         catch (java.io.IOException e) { return null; }
@@ -78,6 +79,20 @@ public class MainActivity extends Activity {
       .setPositiveButton("Close", new DialogInterface.OnClickListener() {
         public void onClick(DialogInterface d, int which) { finish(); }
       }).show();
+  }
+
+  // fetches a finished model from this repo's releases (the page itself is not allowed to)
+  private WebResourceResponse model(Uri u) {
+    try {
+      java.util.List<String> p = u.getPathSegments();
+      String url = "https://github.com/EazyLife-electronics/3dcameazy/releases/download/"
+          + Uri.encode(p.get(p.size() - 2)) + "/" + Uri.encode(p.get(p.size() - 1));
+      java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+      if (c.getResponseCode() == 200)
+        return new WebResourceResponse("model/gltf-binary", null, c.getInputStream());
+    } catch (Exception e) { }
+    return new WebResourceResponse("text/plain", "utf-8", 404, "Not found", null,
+        new java.io.ByteArrayInputStream(new byte[0]));
   }
 
   private class Bridge {

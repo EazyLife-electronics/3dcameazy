@@ -48,7 +48,7 @@ body:not(.crop):has(#intro[hidden]) #tabs,body:not(.crop):has(#viewer:not([hidde
   <div id="modes"><button data-m="small">Small</button><button data-m="medium">Medium</button><button data-m="big">Big</button></div>
   <p id="tip"></p>
   <button class="go" id="start">Start camera</button>
-  <button id="view">Open my newest 3D model</button>
+  <button id="view">My 3D models</button>
   <button id="pick">Open a saved file (.glb)</button>
   <input id="file" type="file" hidden>
   <p id="err"></p>
@@ -66,6 +66,11 @@ body:not(.crop):has(#intro[hidden]) #tabs,body:not(.crop):has(#viewer:not([hidde
   <p><a id="get" hidden>Download 3D model (.glb)</a></p>
 </section>
 
+<section class="panel" id="models" hidden>
+  <div class="row"><button id="mback">Back</button><button id="mload">Refresh</button></div>
+  <p id="mmsg"></p>
+  <div id="list"></div>
+</section>
 <section id="viewer" hidden>
   <model-viewer id="mv" camera-controls touch-action="none" interaction-prompt="none" min-camera-orbit="auto 0deg auto" max-camera-orbit="auto 180deg auto"></model-viewer>
   <div class="row" id="views"><span>View</span><button data-v="0,75">Front</button><button data-v="180,75">Back</button><button data-v="-90,75">Left</button><button data-v="90,75">Right</button><button data-v="0,0">Top</button></div>
@@ -265,20 +270,70 @@ async function watch(id){
   }catch{say('Could not reach the server. Trying again…')}
   timer=setTimeout(()=>watch(id),30000);
 }
-$('view').onclick=async()=>{
-  $('intro').hidden=true; $('out').hidden=false; $('sum').textContent='Your newest model';
-  say('Looking for your model…');
+// ---------- all my models ----------
+const REPO='EazyLife-electronics/3dcameazy', msg=t=>$('mmsg').textContent=t;
+async function gh(path){
+  const r=await fetch('https://api.github.com/repos/'+REPO+path,{cache:'no-store'});
+  if(!r.ok) throw Error(r.status===403||r.status===429?'GitHub is limiting requests. Try again in an hour.':'GitHub answered '+r.status+'.');
+  return r.json();
+}
+async function modelBlob(tag,file){
+  // the app downloads from GitHub itself; a browser has to go through your server
+  if(window.AndroidApp) var r=await fetch('model/'+encodeURIComponent(tag)+'/'+encodeURIComponent(file));
+  else{
+    if(!localStorage.getItem('api')) throw Error('Open your setup link once first.');
+    var r=await api('/model?id='+encodeURIComponent(tag));
+  }
+  if(!r.ok) throw Error('Download failed ('+r.status+').');
+  return r.blob();
+}
+function item(tag,file){
+  const box=document.createElement('div'), title=document.createElement('p'), row=document.createElement('div');
+  const time=Number(tag.split('-')[0]);
+  title.textContent=(tag.replace(/^\d+-/,'')||tag)+(time?' · '+new Date(time).toLocaleString():'')+(file?'':' · no model yet');
+  row.className='row';
+  const button=(text,run)=>{
+    const b=document.createElement('button'); b.textContent=text; row.append(b);
+    b.onclick=async()=>{
+      b.disabled=true;
+      try{await run()}catch(e){msg(e.message); alert(e.message)}
+      b.disabled=false;
+    };
+  };
+  if(file){
+    button('View',async()=>{
+      msg('Loading…'); const url=URL.createObjectURL(await modelBlob(tag,file));
+      msg(''); showModel(url,tag);
+    });
+    button('Download',async()=>{
+      msg('Downloading…');
+      const a=document.createElement('a'); a.href=URL.createObjectURL(await modelBlob(tag,file));
+      a.download=tag+'.glb'; a.click(); msg('');
+    });
+  }
+  button(file?'Rebuild':'Build',()=>{
+    prompt('Copy this name. On the GitHub page, tap Run workflow and paste it.',tag);
+    const a=document.createElement('a');
+    a.href='https://github.com/'+REPO+'/actions/workflows/build3d.yml'; a.target='_blank';
+    if(window.AndroidApp) a.target='';
+    a.click();
+  });
+  box.append(title,row); return box;
+}
+async function loadModels(){
+  msg('Looking for your models…'); $('list').replaceChildren();
   try{
-    // ask GitHub for the newest release, so this works on any phone or browser
-    const r=await fetch('https://api.github.com/repos/eazylife-electronics/3dcameazy/releases/latest');
-    if(!r.ok) throw Error();
-    const rel=await r.json(), file=rel.assets.find(f=>f.name.endsWith('.glb'));
-    if(!file) throw Error();
-    if(localStorage.getItem('api')) return watch(rel.tag_name);
-    $('get').href=file.browser_download_url; $('get').hidden=false;
-    say('Download the model below. To view it inside the app, open your setup link once.');
-  }catch{say('No finished model found yet. Check your connection or try again later.')}
-};
+    const [releases,captures]=await Promise.all([gh('/releases?per_page=100'),gh('/contents/captures').catch(()=>[])]);
+    const all=new Map();
+    for(const f of captures) if(f.name.endsWith('.zip')) all.set(f.name.slice(0,-4),null);
+    for(const r of releases) all.set(r.tag_name,r.assets.find(f=>f.name.endsWith('.glb'))?.name||null);
+    [...all].sort((a,b)=>b[0].localeCompare(a[0])).forEach(([tag,file])=>$('list').append(item(tag,file)));
+    msg(all.size?'':'No captures found yet.');
+  }catch(e){msg(e.message||'Check your connection and try again.')}
+}
+$('view').onclick=()=>{$('intro').hidden=true; $('models').hidden=false; loadModels()};
+$('mload').onclick=loadModels;
+$('mback').onclick=()=>{$('models').hidden=true; $('intro').hidden=false};
 // ---------- 3D viewer ----------
 const mv=$('mv');
 let turn=[0,0,0];   // roll, pitch, yaw used to straighten the model
