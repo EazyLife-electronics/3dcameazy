@@ -328,8 +328,22 @@ async function loadModels(){
     for(const f of captures) if(f.name.endsWith('.zip')) all.set(f.name.slice(0,-4),null);
     for(const r of releases) all.set(r.tag_name,r.assets.find(f=>f.name.endsWith('.glb'))?.name||null);
     [...all].sort((a,b)=>b[0].localeCompare(a[0])).forEach(([tag,file])=>$('list').append(item(tag,file)));
+    localStorage.setItem('models',JSON.stringify([...all]));
     msg(all.size?'':'No captures found yet.');
-  }catch(e){msg(e.message||'Check your connection and try again.')}
+  }catch(e){
+    // limited or offline: show the last list, plus the newest releases from GitHub's feed
+    let saved=[];
+    try{saved=JSON.parse(localStorage.getItem('models'))||[]}catch{}
+    const all=new Map(saved);
+    if(window.AndroidApp) try{
+      const r=await fetch('feed');
+      if(r.ok) for(const m of (await r.text()).matchAll(/\/releases\/tag\/([^"<]+)/g)){
+        const tag=decodeURIComponent(m[1]); if(!all.get(tag)) all.set(tag,tag+'.glb');
+      }
+    }catch{}
+    [...all].sort((a,b)=>b[0].localeCompare(a[0])).forEach(([tag,file])=>$('list').append(item(tag,file)));
+    msg(all.size?'Showing a backup list, which may be incomplete.':e.message||'Check your connection and try again.');
+  }
 }
 $('view').onclick=()=>{$('intro').hidden=true; $('models').hidden=false; loadModels()};
 $('mload').onclick=loadModels;
